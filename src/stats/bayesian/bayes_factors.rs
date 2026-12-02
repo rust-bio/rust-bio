@@ -40,7 +40,21 @@ custom_derive! {
 }
 
 impl BayesFactor {
-    /// Calculate Bayes factor from given probabilities.
+    /// Calculate the Bayes factor in favor of the first hypothesis over the second.
+    ///
+    /// The inputs are the natural logarithms of the probabilities of the data
+    /// under the two hypotheses.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use bio::stats::bayesian::bayes_factors::{evidence::KassRaftery, BayesFactor};
+    /// use bio::stats::LogProb;
+    ///
+    /// let factor = BayesFactor::new(LogProb(0.5_f64.ln()), LogProb(0.1_f64.ln()));
+    /// assert!((*factor - 5.0).abs() < 1e-9);
+    /// assert_eq!(factor.evidence_kass_raftery(), KassRaftery::Positive);
+    /// ```
     pub fn new(a: LogProb, b: LogProb) -> Self {
         BayesFactor((a - b).exp())
     }
