@@ -31,7 +31,7 @@
 //! * utilities to work with [PSSMs](https://en.wikipedia.org/wiki/Position_weight_matrix),
 //! * an open reading frame (ORF) search algorithm,
 //! * a rank/select data structure,
-//! * [serde](https://github.com/serde-rs/serde) support for all data structures when built with `nightly` feature,
+//! * [serde](https://github.com/serde-rs/serde) support for data structures such as the [FM-index](data_structures::fmindex),
 //! * readers and writers for FASTQ, FASTA and BED,
 //! * helper functions for combinatorics and dealing with log probabilities,
 //! * an implementation of the Hidden Markov Model and related algorithms.

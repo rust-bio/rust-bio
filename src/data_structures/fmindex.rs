@@ -64,6 +64,44 @@
 //!     }
 //! }
 //! ```
+//! ## Serialize and deserialize
+//!
+//! The serialized index contains the BWT, the cumulative count table (`Less`),
+//! and the sampled occurrence counts (`Occ`). A borrowed index serializes
+//! those values too. Deserialize into an owned index, since the borrowed
+//! component types cannot own the reconstructed values. To turn a matching
+//! interval into positions in the original text, retain the suffix array
+//! separately or rebuild it from the same text, including its sentinel.
+//!
+//! This example uses `serde_json`.
+//!
+//! ```
+//! use bio::alphabets::dna;
+//! use bio::data_structures::bwt::{bwt, less, BWT, Less, Occ};
+//! use bio::data_structures::fmindex::{BackwardSearchResult, FMIndex, FMIndexable};
+//! use bio::data_structures::suffix_array::suffix_array;
+//!
+//! let text = b"ACGTACGT$";
+//! let alphabet = dna::alphabet();
+//! let sa = suffix_array(text);
+//! let transformed = bwt(text, &sa);
+//! let counts = less(&transformed, &alphabet);
+//! let occurrences = Occ::new(&transformed, 3, &alphabet);
+//! let index = FMIndex::new(&transformed, &counts, &occurrences);
+//! let encoded = serde_json::to_vec(&index)?;
+//! let restored: FMIndex<BWT, Less, Occ> = serde_json::from_slice(&encoded)?;
+//!
+//! match restored.backward_search(b"CG".iter()) {
+//!     BackwardSearchResult::Complete(interval) => {
+//!         let mut positions = interval.occ(&sa);
+//!         positions.sort_unstable();
+//!         assert_eq!(positions, [1, 5]);
+//!     }
+//!     _ => panic!("expected two complete matches"),
+//! }
+//! # Ok::<(), serde_json::Error>(())
+//! ```
+//!
 
 use std::borrow::Borrow;
 use std::iter::DoubleEndedIterator;
