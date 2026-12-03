@@ -34,7 +34,10 @@ pub mod evidence {
 }
 
 custom_derive! {
-    /// A newtype for Bayes factors.
+    /// A Bayes factor represented as a linear ratio.
+    ///
+    /// The ratio can overflow to infinity or underflow to zero. Use
+    /// [`LogBayesFactor`] to retain the logarithm without exponentiating.
     #[derive(NewtypeFrom, NewtypeDeref, NewtypeAdd(*), NewtypeSub(*), Default, Copy, Clone, PartialEq, PartialOrd, Debug)]
     pub struct BayesFactor(pub f64);
 }
@@ -127,6 +130,17 @@ mod tests {
                 BayesFactor(ratio).evidence_kass_raftery(),
             );
         }
+        let barely = LogBayesFactor::new(LogProb(2.0_f64.ln()), LogProb(0.0));
+        assert_eq!(
+            barely.evidence_kass_raftery(),
+            evidence::KassRaftery::Barely
+        );
+        let strong = LogBayesFactor::new(LogProb(30.0_f64.ln()), LogProb(0.0));
+        assert_eq!(
+            strong.evidence_kass_raftery(),
+            evidence::KassRaftery::Strong
+        );
+
         let moderate = LogBayesFactor::new(LogProb(0.5_f64.ln()), LogProb(0.1_f64.ln()));
         assert_relative_eq!(BayesFactor::from(moderate).0, 5.0, epsilon = 1e-9);
     }
