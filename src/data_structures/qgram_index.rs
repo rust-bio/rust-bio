@@ -37,7 +37,7 @@ use crate::utils;
 
 /// A classical, flexible, q-gram index implementation.
 ///
-/// Uses |alphabet|^q + k words of memory, where k is the number of q-grams in the text with count at most `max_count` (if specified).
+/// Uses 2^(q * ceil(log2(|alphabet|))) + k words of memory, where k is the number of q-grams in the text with count at most `max_count` (if specified).
 #[derive(Default, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Serialize, Deserialize)]
 pub struct QGramIndex {
     q: u32,
@@ -71,7 +71,8 @@ impl QGramIndex {
         let text = text.into_iter();
         let ranks = RankTransform::new(alphabet);
 
-        let qgram_count = alphabet.len().pow(q);
+        // q-grams store each rank in `get_width()` bits, so they range up to 2^(width * q).
+        let qgram_count = 1usize << (ranks.get_width() as u32 * q);
         let mut address = vec![0; qgram_count + 1];
 
         for qgram in ranks.qgrams(q, text.clone()) {
@@ -395,6 +396,29 @@ mod tests {
 
         let exact_matches = qgram_index.exact_matches(text);
         assert!(!exact_matches.is_empty());
+    }
+
+    #[test]
+    fn test_alphabet_size_not_power_of_two() {
+        // 40 symbols are ranked with 6 bits each, so q-grams can exceed 40^q.
+        let alphabet = alphabets::protein::alphabet();
+        let text = b"MKVLAAGIVGLLLAW";
+        let q = 3;
+        let qgram_index = QGramIndex::new(q, text, &alphabet);
+
+        let ranks = alphabets::RankTransform::new(&alphabet);
+        let qgram = ranks.qgrams(q, b"LAW").next().unwrap();
+        assert_eq!(qgram_index.qgram_matches(qgram), [12]);
+
+        let pattern = b"GLLLAW";
+        let exact_matches = qgram_index.exact_matches(pattern);
+        assert_eq!(
+            exact_matches,
+            [ExactMatch {
+                pattern: Interval { start: 0, stop: 6 },
+                text: Interval { start: 9, stop: 15 }
+            }]
+        );
     }
 
     #[test]
