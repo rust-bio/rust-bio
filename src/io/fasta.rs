@@ -796,7 +796,7 @@ impl<'a, R: io::Read + io::Seek + 'a> Iterator for IndexedReaderIterator<'a, R> 
     }
 }
 
-/// A Fasta writer.
+/// A buffered FASTA writer.
 #[derive(Debug)]
 pub struct Writer<W: io::Write> {
     writer: io::BufWriter<W>,
@@ -817,7 +817,7 @@ impl Writer<fs::File> {
 }
 
 impl<W: io::Write> Writer<W> {
-    /// Create a new Fasta writer.
+    /// Create a new FASTA writer, buffering writes to the supplied destination.
     pub fn new(writer: W) -> Self {
         Writer {
             writer: io::BufWriter::new(writer),
@@ -850,15 +850,12 @@ impl<W: io::Write> Writer<W> {
     /// ```rust
     /// use bio::io::fasta::{Record, Writer};
     /// use std::fs;
-    /// use std::io;
-    /// use std::path::Path;
     ///
     /// let tmp = tempfile::NamedTempFile::new().unwrap();
     /// let path = tmp.path();
     /// let file = fs::File::create(path).unwrap();
     /// {
-    ///     let handle = io::BufWriter::new(file);
-    ///     let mut writer = Writer::new(handle);
+    ///     let mut writer = Writer::new(file);
     ///     let record = Record::with_attrs("id", Some("desc"), b"ACGT");
     ///
     ///     let write_result = writer.write_record(&record);
@@ -881,15 +878,12 @@ impl<W: io::Write> Writer<W> {
     /// ```rust
     /// use bio::io::fasta::{Record, Writer};
     /// use std::fs;
-    /// use std::io;
-    /// use std::path::Path;
     ///
     /// let tmp = tempfile::NamedTempFile::new().unwrap();
     /// let path = tmp.path();
     /// let file = fs::File::create(path).unwrap();
     /// {
-    ///     let handle = io::BufWriter::new(file);
-    ///     let mut writer = Writer::new(handle);
+    ///     let mut writer = Writer::new(file);
     ///
     ///     // For demonstration width is 4 chars, use 50, 60 or 70 instead for production
     ///     writer.set_linewrap(Some(4));
