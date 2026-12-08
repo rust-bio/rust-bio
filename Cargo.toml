@@ -65,6 +65,7 @@ features = ["stable_graph"]
 
 
 [dev-dependencies]
+serde_json = "1.0"
 proptest = "1"
 tempfile = "3.1.0"
 rand = "0.10.1"
