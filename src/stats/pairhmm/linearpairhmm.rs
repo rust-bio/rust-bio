@@ -203,21 +203,8 @@ impl LinearPairHMM {
 
             // allow alignment to start from offset in x (if prob_start_gap_x is set accordingly)
             self.fm[prev][0] += alignment_mode.prob_start_gap_x(i).exp();
-            // With a band, an alignment starting at column i has to consume the whole of y
-            // within the remaining columns, which needs at least len_y - (len_x - i)
-            // insertions: beyond that it cannot stay inside the band and would only be
-            // computed to be pruned.
-            let may_start = match max_edit_dist {
-                Some(d) => i <= (len_x + d).saturating_sub(len_y),
-                None => true,
-            };
             if alignment_mode.free_start_gap_x() {
-                if may_start {
-                    self.min_edit_dist[prev][0] = 0;
-                } else {
-                    self.fm[prev][0] = 0.0;
-                    self.min_edit_dist[prev][0] = usize::MAX;
-                }
+                self.min_edit_dist[prev][0] = 0;
             }
 
             let prob_emit_x = emission_params.prob_emit_x(i);
