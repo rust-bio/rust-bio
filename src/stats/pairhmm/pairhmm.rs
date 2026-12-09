@@ -164,21 +164,8 @@ impl PairHMM {
 
             // allow alignment to start from offset in x (if prob_start_gap_x is set accordingly)
             self.fm[prev][0] = self.fm[prev][0].ln_add_exp(alignment_mode.prob_start_gap_x(i));
-            // With a band, an alignment starting at column i has to consume the whole of y
-            // within the remaining columns, which needs at least len_y - (len_x - i)
-            // insertions: beyond that it cannot stay inside the band and would only be
-            // computed to be pruned.
-            let may_start = match max_edit_dist {
-                Some(d) => i <= (len_x + d).saturating_sub(len_y),
-                None => true,
-            };
             if alignment_mode.free_start_gap_x() {
-                if may_start {
-                    self.min_edit_dist[prev][0] = 0;
-                } else {
-                    self.fm[prev][0] = LogProb::ln_zero();
-                    self.min_edit_dist[prev][0] = usize::MAX;
-                }
+                self.min_edit_dist[prev][0] = 0;
             }
 
             let prob_emit_x = emission_params.prob_emit_x(i);
@@ -186,7 +173,7 @@ impl PairHMM {
             // A cell can only be inside the band if its top left or left neighbour (previous
             // column) or its top neighbour (this column) is. Hence the candidates are the
             // ranges written in the previous column, extended by one to the right, the first
-            // cell if an alignment may start in this column, and the chain of top neighbours
+            // cell if an alignment can start in this column, and the chain of top neighbours
             // of every cell found inside the band. Without a band every cell is visited.
             let mut candidates = std::mem::take(&mut self.candidates);
             candidates.clear();
@@ -859,6 +846,20 @@ CTGTCTTTGATTCCTGCCTCATCCTATTATTTATCGCACCTACGTTCAATATTACAGGCGAACATACTTACTAAAGTGT"
                 assert_eq!(p, LogProb::ln_zero());
             }
         }
+    }
+
+    #[test]
+    fn test_banded_keeps_alignments_starting_late_in_x() {
+        // Alignments of y starting at x[1] pass through cells inside the band, so they count
+        // in the banded result too.
+        let em = TestEmissionParams {
+            x: b"TTG",
+            y: b"TGG",
+        };
+        let mut pair_hmm = PairHMM::new(&TestSingleGapParams);
+        let p = pair_hmm.prob_related(&em, &AlignmentMode::Semiglobal, None);
+        let p_banded = pair_hmm.prob_related(&em, &AlignmentMode::Semiglobal, Some(0));
+        assert_relative_eq!(*p, *p_banded, epsilon = 1e-4);
     }
 
     #[test]
