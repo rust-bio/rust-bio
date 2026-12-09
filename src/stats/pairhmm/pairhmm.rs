@@ -12,61 +12,46 @@
 //! Note that if the number of states weren't fixed in this implementation, we would have to include
 //! these in both time and memory complexity above as an additional factor.
 
-use std::cmp;
-use std::mem;
-use usize;
-
-use crate::stats::pairhmm::band::BandScan;
+use crate::stats::pairhmm::forward::{Forward, SpaceEmission};
 use crate::stats::pairhmm::{EmissionParameters, GapParameters, StartEndGapParameters};
 use crate::stats::LogProb;
-
-/// Fast approximation of sum over the three given proabilities. If the largest is sufficiently
-/// large compared to the others, we just return that instead of computing the full (expensive)
-/// sum.
-#[inline]
-fn ln_sum3_exp_approx(mut p0: LogProb, mut p1: LogProb, mut p2: LogProb) -> LogProb {
-    if p1 < p2 {
-        mem::swap(&mut p1, &mut p2);
-    }
-    if p1 > p0 {
-        mem::swap(&mut p1, &mut p0);
-    }
-    if *(p0 - p1) > 10.0 {
-        // if p0 is strong enough compared to second, just return the maximum
-        p0
-    } else {
-        // calculate accurate sum (slower)
-        LogProb::ln_sum_exp(&[p0, p1, p2])
-    }
-}
 
 /// A pair Hidden Markov Model for comparing sequences x and y as described by
 /// Durbin, R., Eddy, S., Krogh, A., & Mitchison, G. (1998). Biological Sequence Analysis.
 /// Current Topics in Genome Analysis 2008. http://doi.org/10.1017/CBO9780511790492.
 #[derive(Default, Clone, PartialEq, PartialOrd, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct PairHMM {
-    fm: [Vec<LogProb>; 2],
-    fx: [Vec<LogProb>; 2],
-    fy: [Vec<LogProb>; 2],
-    min_edit_dist: [Vec<usize>; 2],
-    // which cells of the two columns have been written; every other cell holds probability
-    // zero and an infinite edit distance
-    scan: BandScan,
-    prob_cols: Vec<LogProb>,
-    gap_params: GapParamCache,
+    forward: Forward<LogProb>,
 }
 
-#[derive(Default, Clone, PartialEq, PartialOrd, Debug, Serialize, Deserialize)]
-struct GapParamCache {
-    prob_no_gap: LogProb,
-    prob_no_gap_x_extend: LogProb,
-    prob_no_gap_y_extend: LogProb,
-    prob_gap_x: LogProb,
-    prob_gap_y: LogProb,
-    prob_gap_x_extend: LogProb,
-    prob_gap_y_extend: LogProb,
-    do_gap_x_extend: bool,
-    do_gap_y_extend: bool,
+// The emission parameters of `PairHMM`, as the forward algorithm reads them.
+impl<E: EmissionParameters> SpaceEmission<LogProb> for E {
+    #[inline]
+    fn prob_emit_xy(&self, i: usize, j: usize) -> (LogProb, bool) {
+        let emission = EmissionParameters::prob_emit_xy(self, i, j);
+        (emission.prob(), emission.is_match())
+    }
+
+    #[inline]
+    fn prob_emit_x(&self, i: usize) -> LogProb {
+        EmissionParameters::prob_emit_x(self, i)
+    }
+
+    #[inline]
+    fn prob_emit_y(&self, j: usize) -> LogProb {
+        EmissionParameters::prob_emit_y(self, j)
+    }
+
+    #[inline]
+    fn len_x(&self) -> usize {
+        EmissionParameters::len_x(self)
+    }
+
+    #[inline]
+    fn len_y(&self) -> usize {
+        EmissionParameters::len_y(self)
+    }
 }
 
 impl PairHMM {
@@ -74,28 +59,8 @@ impl PairHMM {
     where
         G: GapParameters,
     {
-        let gap_params = GapParamCache {
-            prob_no_gap: gap_params
-                .prob_gap_x()
-                .ln_add_exp(gap_params.prob_gap_y())
-                .ln_one_minus_exp(),
-            prob_no_gap_x_extend: gap_params.prob_gap_x_extend().ln_one_minus_exp(),
-            prob_no_gap_y_extend: gap_params.prob_gap_y_extend().ln_one_minus_exp(),
-            prob_gap_x: gap_params.prob_gap_x(),
-            prob_gap_y: gap_params.prob_gap_y(),
-            prob_gap_x_extend: gap_params.prob_gap_x_extend(),
-            prob_gap_y_extend: gap_params.prob_gap_y_extend(),
-            do_gap_y_extend: gap_params.prob_gap_y_extend() != LogProb::ln_zero(),
-            do_gap_x_extend: gap_params.prob_gap_x_extend() != LogProb::ln_zero(),
-        };
         Self {
-            fm: [Vec::new(), Vec::new()],
-            fx: [Vec::new(), Vec::new()],
-            fy: [Vec::new(), Vec::new()],
-            min_edit_dist: [Vec::new(), Vec::new()],
-            scan: BandScan::default(),
-            prob_cols: Vec::new(),
-            gap_params,
+            forward: Forward::new(gap_params),
         }
     }
 
@@ -116,180 +81,9 @@ impl PairHMM {
         E: EmissionParameters,
         A: StartEndGapParameters,
     {
-        for k in 0..2 {
-            self.fm[k].clear();
-            self.fx[k].clear();
-            self.fy[k].clear();
-            self.min_edit_dist[k].clear();
-            self.prob_cols.clear();
-
-            self.fm[k].resize(emission_params.len_y() + 1, LogProb::ln_zero());
-            self.fx[k].resize(emission_params.len_y() + 1, LogProb::ln_zero());
-            self.fy[k].resize(emission_params.len_y() + 1, LogProb::ln_zero());
-            self.min_edit_dist[k].resize(emission_params.len_y() + 1, usize::MAX);
-
-            if alignment_mode.free_end_gap_x() {
-                let c = (emission_params.len_x() * 3).saturating_sub(self.prob_cols.capacity());
-                self.prob_cols.reserve_exact(c);
-            }
-        }
-
-        let mut prev = 0;
-        let mut curr = 1;
-        self.scan.reset();
-        self.fm[prev][0] = LogProb::ln_one();
-        // Origin cell: no bases consumed. Global alignment with banding
-        // needs this; otherwise every neighbor is usize::MAX and the first
-        // cell is skipped. Semiglobal also refreshes [prev][0] below.
-        self.min_edit_dist[prev][0] = 0;
-
-        let len_x = emission_params.len_x();
-        let len_y = emission_params.len_y();
-
-        // iterate over x
-        for i in 0..len_x {
-            // Clear what this column buffer holds from two columns ago, so that every cell
-            // outside of the ranges written below is empty.
-            for &(a, b) in self.scan.stale(curr) {
-                self.fm[curr][a..=b].fill(LogProb::ln_zero());
-                self.fx[curr][a..=b].fill(LogProb::ln_zero());
-                self.fy[curr][a..=b].fill(LogProb::ln_zero());
-                self.min_edit_dist[curr][a..=b].fill(usize::MAX);
-            }
-            self.fm[curr][0] = LogProb::ln_zero();
-            self.min_edit_dist[curr][0] = usize::MAX;
-
-            // allow alignment to start from offset in x (if prob_start_gap_x is set accordingly)
-            self.fm[prev][0] = self.fm[prev][0].ln_add_exp(alignment_mode.prob_start_gap_x(i));
-            if alignment_mode.free_start_gap_x() {
-                self.min_edit_dist[prev][0] = 0;
-            }
-
-            let prob_emit_x = emission_params.prob_emit_x(i);
-
-            // See `BandScan`: only the cells that can be inside the band are examined.
-            self.scan
-                .begin_column(curr, prev, len_y, self.min_edit_dist[prev][0] != usize::MAX);
-            let mut inside = false;
-            while let Some(j_) = self.scan.next_cell(inside) {
-                let j = j_ - 1;
-                let j_minus_one = j;
-
-                let min_edit_dist_topleft = self.min_edit_dist[prev][j_minus_one];
-                let min_edit_dist_top = self.min_edit_dist[curr][j_minus_one];
-                let min_edit_dist_left = self.min_edit_dist[prev][j_];
-
-                inside = match max_edit_dist {
-                    Some(max_edit_dist) => {
-                        cmp::min(
-                            min_edit_dist_topleft,
-                            cmp::min(min_edit_dist_top, min_edit_dist_left),
-                        ) <= max_edit_dist
-                    }
-                    None => true,
-                };
-                if !inside {
-                    continue;
-                }
-                let (prob_match_mismatch, prob_gap_x, prob_gap_y, min_edit_dist) = {
-                    let fm_curr = &self.fm[curr];
-                    let fm_prev = &self.fm[prev];
-                    let fx_prev = &self.fx[prev];
-                    let fy_curr = &self.fy[curr];
-                    let fy_prev = &self.fy[prev];
-
-                    // match or mismatch
-                    let emit_xy = emission_params.prob_emit_xy(i, j);
-                    let prob_match_mismatch = emit_xy.prob()
-                        + ln_sum3_exp_approx(
-                            self.gap_params.prob_no_gap + fm_prev[j_minus_one],
-                            // coming from state X (which is extended with prob_gap_y_extend)
-                            self.gap_params.prob_no_gap_y_extend + fx_prev[j_minus_one],
-                            // coming from state Y (which is extended with prob_gap_x_extend)
-                            self.gap_params.prob_no_gap_x_extend + fy_prev[j_minus_one],
-                        );
-
-                    // gap in y
-                    let mut prob_gap_y = prob_emit_x
-                        + (
-                            // open gap
-                            self.gap_params.prob_gap_y + fm_prev[j_]
-                        );
-                    if self.gap_params.do_gap_y_extend {
-                        prob_gap_y = prob_gap_y.ln_add_exp(
-                            // extend gap (the base is emitted just like when opening the gap)
-                            prob_emit_x + self.gap_params.prob_gap_y_extend + fx_prev[j_],
-                        );
-                    }
-
-                    // gap in x
-                    let prob_emit_y = emission_params.prob_emit_y(j);
-                    let mut prob_gap_x = prob_emit_y
-                        + (
-                            // open gap
-                            self.gap_params.prob_gap_x + fm_curr[j_minus_one]
-                        );
-                    if self.gap_params.do_gap_x_extend {
-                        prob_gap_x = prob_gap_x.ln_add_exp(
-                            // extend gap (the base is emitted just like when opening the gap)
-                            prob_emit_y + self.gap_params.prob_gap_x_extend + fy_curr[j_minus_one],
-                        );
-                    }
-
-                    // calculate minimal number of mismatches
-                    let min_edit_dist = if max_edit_dist.is_some() {
-                        cmp::min(
-                            if emit_xy.is_match() {
-                                // a match, so nothing changes
-                                min_edit_dist_topleft
-                            } else {
-                                // one new mismatch
-                                min_edit_dist_topleft.saturating_add(1)
-                            },
-                            cmp::min(
-                                // gap in y (no new mismatch)
-                                min_edit_dist_left.saturating_add(1),
-                                // gap in x (no new mismatch)
-                                min_edit_dist_top.saturating_add(1),
-                            ),
-                        )
-                    } else {
-                        0
-                    };
-
-                    (prob_match_mismatch, prob_gap_x, prob_gap_y, min_edit_dist)
-                };
-
-                self.fm[curr][j_] = prob_match_mismatch;
-                self.fx[curr][j_] = prob_gap_y;
-                self.fy[curr][j_] = prob_gap_x;
-                if max_edit_dist.is_some() {
-                    self.min_edit_dist[curr][j_] = min_edit_dist;
-                }
-                self.scan.mark(curr, j_);
-            }
-
-            if alignment_mode.free_end_gap_x() {
-                // Cache column probabilities or simply record the last probability.
-                // We can put all of them in one array since we simply have to sum in the end.
-                // This is also good for numerical stability.
-                self.prob_cols.push(*self.fm[curr].last().unwrap());
-                self.prob_cols.push(*self.fx[curr].last().unwrap());
-                // TODO check removing this (we don't want open gaps in x):
-                self.prob_cols.push(*self.fy[curr].last().unwrap());
-            }
-            // next column
-            mem::swap(&mut curr, &mut prev);
-        }
-        let p = if alignment_mode.free_end_gap_x() {
-            LogProb::ln_sum_exp(&self.prob_cols)
-        } else {
-            LogProb::ln_sum_exp(&[
-                *self.fm[prev].last().unwrap(),
-                *self.fx[prev].last().unwrap(),
-                *self.fy[prev].last().unwrap(),
-            ])
-        };
+        let p = self
+            .forward
+            .run(emission_params, alignment_mode, max_edit_dist);
         // take the minimum with 1.0, because sum of paths can exceed probability 1.0
         // especially in case of repeats
         assert!(!p.is_nan());

@@ -10,22 +10,19 @@
 //! additions (each an `exp` and a `log1p`) per cell. For the short sequences the banded
 //! algorithm is typically used on, plain `f64` probabilities are precise enough, and a cell
 //! then costs a few multiplications and additions. Every cell inside the band is reached by a
-//! path with at most `max_edit_dist` edits, so its value is bounded below by the product of
+//! path with at most `max_edit_dist + 1` edits, so its value is bounded below by the product of
 //! that path; only when even that product is below the smallest normal `f64` does the result
 //! underflow, in which case [`LinearPairHMM::prob_related`] returns `None` and the caller can
 //! fall back to `PairHMM`. Terms far below the dominant path may underflow earlier, which is
 //! harmless: they are negligible in the sum anyway.
 //!
-//! The recurrences, the banding by minimal edit distance and the handling of the alignment
-//! mode are the same as in `PairHMM`, so both compute the same probability up to the
+//! Both run the same forward algorithm, with the same banding by minimal edit distance and
+//! the same handling of the alignment mode, so they compute the same probability up to the
 //! approximations `PairHMM` uses in log space.
-
-use std::cmp;
-use std::mem;
 
 use serde::{Deserialize, Serialize};
 
-use crate::stats::pairhmm::band::BandScan;
+use crate::stats::pairhmm::forward::{Forward, SpaceEmission};
 use crate::stats::pairhmm::{EmissionParameters, GapParameters, StartEndGapParameters};
 use crate::stats::LogProb;
 
@@ -83,17 +80,32 @@ impl<E: EmissionParameters> LinearEmissionParameters for LogSpaceEmission<'_, E>
     }
 }
 
-#[derive(Default, Clone, PartialEq, PartialOrd, Debug, Serialize, Deserialize)]
-struct LinearGapParamCache {
-    no_gap: f64,
-    no_gap_x_extend: f64,
-    no_gap_y_extend: f64,
-    gap_x: f64,
-    gap_y: f64,
-    gap_x_extend: f64,
-    gap_y_extend: f64,
-    do_gap_x_extend: bool,
-    do_gap_y_extend: bool,
+// The emission parameters of `LinearPairHMM`, as the forward algorithm reads them.
+impl<E: LinearEmissionParameters> SpaceEmission<f64> for E {
+    #[inline]
+    fn prob_emit_xy(&self, i: usize, j: usize) -> (f64, bool) {
+        LinearEmissionParameters::prob_emit_xy(self, i, j)
+    }
+
+    #[inline]
+    fn prob_emit_x(&self, i: usize) -> f64 {
+        LinearEmissionParameters::prob_emit_x(self, i)
+    }
+
+    #[inline]
+    fn prob_emit_y(&self, j: usize) -> f64 {
+        LinearEmissionParameters::prob_emit_y(self, j)
+    }
+
+    #[inline]
+    fn len_x(&self) -> usize {
+        LinearEmissionParameters::len_x(self)
+    }
+
+    #[inline]
+    fn len_y(&self) -> usize {
+        LinearEmissionParameters::len_y(self)
+    }
 }
 
 /// A pair HMM whose forward algorithm runs in linear probability space.
@@ -102,17 +114,9 @@ struct LinearGapParamCache {
 /// probabilities, which is several times faster, and reports an underflow instead of a
 /// result (see [`LinearPairHMM::prob_related`]).
 #[derive(Default, Clone, PartialEq, PartialOrd, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct LinearPairHMM {
-    // state M (match or mismatch), X (x[i] emitted alone) and Y (y[j] emitted alone), as two
-    // alternating columns indexed by position in y + 1
-    fm: [Vec<f64>; 2],
-    fx: [Vec<f64>; 2],
-    fy: [Vec<f64>; 2],
-    min_edit_dist: [Vec<usize>; 2],
-    scan: BandScan,
-    // probability of the alignments ending in each column (free end gap in x)
-    prob_cols: Vec<f64>,
-    gap_params: LinearGapParamCache,
+    forward: Forward<f64>,
 }
 
 impl LinearPairHMM {
@@ -121,24 +125,8 @@ impl LinearPairHMM {
     where
         G: GapParameters,
     {
-        let lin = |p: LogProb| p.exp();
-        let gap_params = LinearGapParamCache {
-            no_gap: lin(gap_params
-                .prob_gap_x()
-                .ln_add_exp(gap_params.prob_gap_y())
-                .ln_one_minus_exp()),
-            no_gap_x_extend: lin(gap_params.prob_gap_x_extend().ln_one_minus_exp()),
-            no_gap_y_extend: lin(gap_params.prob_gap_y_extend().ln_one_minus_exp()),
-            gap_x: lin(gap_params.prob_gap_x()),
-            gap_y: lin(gap_params.prob_gap_y()),
-            gap_x_extend: lin(gap_params.prob_gap_x_extend()),
-            gap_y_extend: lin(gap_params.prob_gap_y_extend()),
-            do_gap_y_extend: gap_params.prob_gap_y_extend() != LogProb::ln_zero(),
-            do_gap_x_extend: gap_params.prob_gap_x_extend() != LogProb::ln_zero(),
-        };
         Self {
-            gap_params,
-            ..Default::default()
+            forward: Forward::new(gap_params),
         }
     }
 
@@ -164,128 +152,9 @@ impl LinearPairHMM {
         E: LinearEmissionParameters,
         A: StartEndGapParameters,
     {
-        let len_x = emission_params.len_x();
-        let len_y = emission_params.len_y();
-
-        for k in 0..2 {
-            self.fm[k].clear();
-            self.fx[k].clear();
-            self.fy[k].clear();
-            self.min_edit_dist[k].clear();
-            self.fm[k].resize(len_y + 1, 0.0);
-            self.fx[k].resize(len_y + 1, 0.0);
-            self.fy[k].resize(len_y + 1, 0.0);
-            self.min_edit_dist[k].resize(len_y + 1, usize::MAX);
-        }
-        self.prob_cols.clear();
-        if alignment_mode.free_end_gap_x() {
-            self.prob_cols.reserve(len_x);
-        }
-        self.scan.reset();
-
-        let mut prev = 0;
-        let mut curr = 1;
-        self.fm[prev][0] = 1.0;
-        // origin cell, see PairHMM
-        self.min_edit_dist[prev][0] = 0;
-
-        for i in 0..len_x {
-            // Clear what this column buffer holds from two columns ago, so that every cell
-            // outside of the ranges written below is empty.
-            for &(a, b) in self.scan.stale(curr) {
-                self.fm[curr][a..=b].fill(0.0);
-                self.fx[curr][a..=b].fill(0.0);
-                self.fy[curr][a..=b].fill(0.0);
-                self.min_edit_dist[curr][a..=b].fill(usize::MAX);
-            }
-            self.fm[curr][0] = 0.0;
-            self.min_edit_dist[curr][0] = usize::MAX;
-
-            // allow alignment to start from offset in x (if prob_start_gap_x is set accordingly)
-            self.fm[prev][0] += alignment_mode.prob_start_gap_x(i).exp();
-            if alignment_mode.free_start_gap_x() {
-                self.min_edit_dist[prev][0] = 0;
-            }
-
-            let prob_emit_x = emission_params.prob_emit_x(i);
-
-            self.scan
-                .begin_column(curr, prev, len_y, self.min_edit_dist[prev][0] != usize::MAX);
-            let mut inside = false;
-            while let Some(j_) = self.scan.next_cell(inside) {
-                let j = j_ - 1;
-
-                let min_edit_dist_topleft = self.min_edit_dist[prev][j];
-                let min_edit_dist_top = self.min_edit_dist[curr][j];
-                let min_edit_dist_left = self.min_edit_dist[prev][j_];
-
-                inside = match max_edit_dist {
-                    Some(max_edit_dist) => {
-                        cmp::min(
-                            min_edit_dist_topleft,
-                            cmp::min(min_edit_dist_top, min_edit_dist_left),
-                        ) <= max_edit_dist
-                    }
-                    None => true,
-                };
-                if !inside {
-                    continue;
-                }
-
-                let (emit_xy, is_match) = emission_params.prob_emit_xy(i, j);
-
-                // match or mismatch, coming from M, X (extended with gap_y_extend) or Y
-                // (extended with gap_x_extend)
-                let prob_match_mismatch = emit_xy
-                    * (self.gap_params.no_gap * self.fm[prev][j]
-                        + self.gap_params.no_gap_y_extend * self.fx[prev][j]
-                        + self.gap_params.no_gap_x_extend * self.fy[prev][j]);
-
-                // gap in y: x[i] emitted alone, opened or extended
-                let mut prob_gap_y = self.gap_params.gap_y * self.fm[prev][j_];
-                if self.gap_params.do_gap_y_extend {
-                    prob_gap_y += self.gap_params.gap_y_extend * self.fx[prev][j_];
-                }
-                prob_gap_y *= prob_emit_x;
-
-                // gap in x: y[j] emitted alone, opened or extended
-                let mut prob_gap_x = self.gap_params.gap_x * self.fm[curr][j];
-                if self.gap_params.do_gap_x_extend {
-                    prob_gap_x += self.gap_params.gap_x_extend * self.fy[curr][j];
-                }
-                prob_gap_x *= emission_params.prob_emit_y(j);
-
-                self.fm[curr][j_] = prob_match_mismatch;
-                self.fx[curr][j_] = prob_gap_y;
-                self.fy[curr][j_] = prob_gap_x;
-                if max_edit_dist.is_some() {
-                    self.min_edit_dist[curr][j_] = cmp::min(
-                        if is_match {
-                            min_edit_dist_topleft
-                        } else {
-                            min_edit_dist_topleft.saturating_add(1)
-                        },
-                        cmp::min(
-                            min_edit_dist_left.saturating_add(1),
-                            min_edit_dist_top.saturating_add(1),
-                        ),
-                    );
-                }
-                self.scan.mark(curr, j_);
-            }
-
-            if alignment_mode.free_end_gap_x() {
-                self.prob_cols
-                    .push(self.fm[curr][len_y] + self.fx[curr][len_y] + self.fy[curr][len_y]);
-            }
-            mem::swap(&mut curr, &mut prev);
-        }
-
-        let p = if alignment_mode.free_end_gap_x() {
-            self.prob_cols.iter().sum::<f64>()
-        } else {
-            self.fm[prev][len_y] + self.fx[prev][len_y] + self.fy[prev][len_y]
-        };
+        let p = self
+            .forward
+            .run(emission_params, alignment_mode, max_edit_dist);
         if p.is_nan() || p < f64::MIN_POSITIVE {
             // underflow (or no alignment at all): leave it to the log-space implementation
             return None;

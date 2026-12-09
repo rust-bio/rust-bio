@@ -107,6 +107,7 @@ pub use pairhmm::PairHMM;
 use crate::stats::LogProb;
 
 mod band;
+mod forward;
 mod homopolypairhmm;
 mod linearpairhmm;
 // Renaming would change the public module path.
