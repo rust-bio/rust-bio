@@ -106,8 +106,13 @@ pub mod simd {
             alpha.len(),
             beta.len()
         );
-        // triple_accel Hamming routine returns an u32
-        triple_accel::hamming(alpha, beta) as u64
+        // triple_accel Hamming routine returns an u32, so count in chunks that cannot overflow it
+        let chunk = u32::MAX as usize;
+        alpha
+            .chunks(chunk)
+            .zip(beta.chunks(chunk))
+            .map(|(a, b)| triple_accel::hamming(a, b) as u64)
+            .sum()
     }
 
     /// SIMD-accelerated Levenshtein (or Edit) distance between two strings. Complexity:
@@ -216,6 +221,15 @@ mod tests {
         let x = b"GACTATATCGA";
         let y = b"TTTAGCTC";
         simd::hamming(x, y);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    #[ignore = "allocates 4 GiB"]
+    fn test_simd_hamming_dist_exceeds_u32() {
+        let n = 1usize << 32;
+        let s = b"AC".repeat(n / 2 + 1);
+        assert_eq!(simd::hamming(&s[..n], &s[1..=n]), n as u64);
     }
 
     #[test]
