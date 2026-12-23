@@ -292,8 +292,16 @@ impl<R: io::Read> Reader<R> {
     /// Iterate over all records.
     pub fn records(&mut self) -> Records<'_, R> {
         let (delim, term, vdelim) = self.gff_type.separator();
+        // GFF2 and GTF2 put free text in double quotes, where spaces and
+        // semicolons are part of the value. Text right after the second quote
+        // still belongs to the value, as in "5"-nucleotidase".
+        let quoted = match self.gff_type {
+            GffType::GFF2 | GffType::GTF2 => r#""[^"]*"[^ ;\t]*|"#,
+            GffType::GFF3 | GffType::Any(..) => "",
+        };
         let r = format!(
-            r" *(?P<key>[^{delim}{term}\t]+){delim}(?P<value>[^{delim}{term}\t]+){term}?",
+            r" *(?P<key>[^{delim}{term}\t]+){delim}(?P<value>{quoted}[^{delim}{term}\t]+){term}?",
+            quoted = quoted,
             delim = delim as char,
             term = term as char
         );
@@ -940,6 +948,86 @@ P0A7B8\tUniProtKB\tChain\t2\t176\t50\t+\t.\tID PRO_0000148105
             record.attributes.get_vec("tag"),
             Some(&vec!["basic".to_owned(), "appris_principal_1".to_owned()])
         );
+    }
+
+    #[test]
+    fn test_reader_gtf2_quoted_values() {
+        // Spaces and semicolons inside the quotes belong to the value. Comparing
+        // the whole map also catches attributes made up from the rest of a value.
+        for (attributes, expected) in [
+            (
+                "gene_id \"ENSG00000223972\"; tag \"basic\"; \
+                 transcript_support_level \"1 (assigned to previous version 9)\";",
+                vec![
+                    ("gene_id", "ENSG00000223972"),
+                    ("tag", "basic"),
+                    (
+                        "transcript_support_level",
+                        "1 (assigned to previous version 9)",
+                    ),
+                ],
+            ),
+            (
+                "gene_id \"g1\"; note \"partial; see gene_id g2\"; gbkey \"Gene\";",
+                vec![
+                    ("gene_id", "g1"),
+                    ("note", "partial; see gene_id g2"),
+                    ("gbkey", "Gene"),
+                ],
+            ),
+            // From http://gmod.org/wiki/GFF2: a repeated key, spaces before the
+            // semicolons and no semicolon at the end.
+            (
+                "Band 3q12.1 ; Note \"Marfan's syndrome\" ; Note \"dystrophic dysplasia\"",
+                vec![
+                    ("Band", "3q12.1"),
+                    ("Note", "Marfan's syndrome"),
+                    ("Note", "dystrophic dysplasia"),
+                ],
+            ),
+            // Empty and unquoted values.
+            (
+                "gene_id \"g1\"; transcript_id \"\"; level 2;product \"a b\";exon_number 1",
+                vec![
+                    ("gene_id", "g1"),
+                    ("transcript_id", ""),
+                    ("level", "2"),
+                    ("product", "a b"),
+                    ("exon_number", "1"),
+                ],
+            ),
+            // A quote inside the quotes does not end the value.
+            (
+                "gene_id \"\"g1\"\"; product \"5\"-nucleotidase\"; note \"a\\\"b\"; tag \"x y\";",
+                vec![
+                    ("gene_id", "g1"),
+                    ("product", "5\"-nucleotidase"),
+                    ("note", "a\\\"b"),
+                    ("tag", "x y"),
+                ],
+            ),
+        ] {
+            let gtf = format!("chr1\tsrc\tgene\t1\t9\t.\t+\t.\t{}\n", attributes);
+            let expected: MultiMap<String, String> = expected
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            for gff_type in [GffType::GFF2, GffType::GTF2] {
+                let mut reader = Reader::new(gtf.as_bytes(), gff_type);
+                let record = reader.records().next().unwrap().unwrap();
+                assert_eq!(record.attributes(), &expected, "{:?}", gff_type);
+            }
+        }
+    }
+
+    #[test]
+    fn test_reader_gff3_quotes_not_special() {
+        // GFF3 has no quoting: a semicolon ends the value even between quotes.
+        let gff = b"chr1\tsrc\tgene\t1\t9\t.\t+\t.\tNote=\"a b;ID=g1\"\n";
+        let mut reader = Reader::new(&gff[..], GffType::GFF3);
+        let record = reader.records().next().unwrap().unwrap();
+        assert_eq!(record.attributes().get("Note"), Some(&"\"a b".to_owned()));
+        assert_eq!(record.attributes().get("ID"), Some(&"g1\"".to_owned()));
     }
 
     #[test]
