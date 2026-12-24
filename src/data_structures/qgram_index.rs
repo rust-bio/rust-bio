@@ -129,7 +129,8 @@ impl QGramIndex {
         let mut diagonals = collections::HashMap::new();
         for (i, qgram) in self.ranks.qgrams(self.q, pattern).enumerate() {
             for &p in self.qgram_matches(qgram) {
-                let diagonal = p - i;
+                // may be negative, the wrapped value is still unique for each diagonal
+                let diagonal = p.wrapping_sub(i);
                 match diagonals.entry(diagonal) {
                     Entry::Vacant(v) => {
                         v.insert(Match {
@@ -351,6 +352,23 @@ mod tests {
             [Match {
                 pattern: Interval { start: 0, stop: 7 },
                 text: Interval { start: 3, stop: 10 },
+                count: 2,
+            }]
+        );
+    }
+
+    #[test]
+    fn test_matches_text_before_pattern() {
+        let (text, alphabet) = setup();
+        let qgram_index = QGramIndex::new(3, text, &alphabet);
+
+        // The match starts at a smaller position in the text than in the pattern.
+        let matches = qgram_index.matches(b"TTACGG", 1);
+        assert_eq!(
+            matches,
+            [Match {
+                pattern: Interval { start: 2, stop: 6 },
+                text: Interval { start: 0, stop: 4 },
                 count: 2,
             }]
         );
