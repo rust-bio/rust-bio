@@ -189,7 +189,10 @@ impl BitEnc {
                 // The take(n) assures this iterator stops before
                 // an overflow of n can occur, if less symbols are
                 // added than open slots in the block.
-                for bit in (bit..32).step_by(self.width).take(n) {
+                for bit in (bit..self.usable_bits_per_block)
+                    .step_by(self.width)
+                    .take(n)
+                {
                     self.set_by_addr(block, bit, value);
                     n -= 1;
                     self.len += 1;
@@ -518,6 +521,26 @@ mod tests {
         );
         assert_eq!(bitenc.nr_blocks(), 5);
         assert_eq!(bitenc.nr_symbols(), 18);
+    }
+
+    #[test]
+    fn test_push_values_to_end_of_block() {
+        // Fill up a partial block and add at most one more value, for all widths.
+        for width in 1..=8 {
+            let per_block = 32 / width;
+            for n in [per_block - 1, per_block] {
+                let mut expected = BitEnc::new(width);
+                for _ in 0..n + 1 {
+                    expected.push(1);
+                }
+
+                let mut bitenc = BitEnc::new(width);
+                bitenc.push(1);
+                bitenc.push_values(n, 1);
+                assert_eq!(bitenc, expected);
+                assert_eq!(bitenc.iter().collect::<Vec<u8>>(), vec![1; n + 1]);
+            }
+        }
     }
 
     #[test]
