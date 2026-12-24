@@ -40,7 +40,7 @@ pub fn interpolate(a: f64, b: f64, fraction: f64) -> f64 {
 pub struct InterpolationTable<F: Fn(f64) -> f64> {
     inner: Vec<f64>,
     func: F,
-    offset: usize,
+    offset: isize,
     min_x: f64,
     max_x: f64,
     shift: f64,
@@ -62,7 +62,7 @@ impl<F: Fn(f64) -> f64> InterpolationTable<F> {
     /// Space Complexity: O(m * 10^n), where `m = max_x - min_x` and `n = frac_digits`
     pub fn new(min_x: f64, max_x: f64, frac_digits: i32, func: F) -> Self {
         let shift = 10.0_f64.powi(frac_digits);
-        let offset = (min_x * shift) as usize;
+        let offset = (min_x * shift).floor() as isize;
         let mut table = InterpolationTable {
             inner: Vec::new(),
             func,
@@ -72,7 +72,7 @@ impl<F: Fn(f64) -> f64> InterpolationTable<F> {
             offset,
         };
 
-        for i in table.index(min_x)..table.index(max_x) {
+        for i in offset..=(max_x * shift).floor() as isize {
             let x = i as f64 / shift;
             table.inner.push((table.func)(x));
         }
@@ -80,24 +80,20 @@ impl<F: Fn(f64) -> f64> InterpolationTable<F> {
         table
     }
 
-    /// Return lower bound index for given f64.
-    #[inline]
-    fn index(&self, x: f64) -> usize {
-        (x * self.shift) as usize - self.offset
-    }
-
     /// Lookup given value in table, and interpolate the result between the sampled values if
     /// necessary. This provides an approximation that is better the more fraction digits are
     /// used to generate this table.
     /// Time Complexity for lookup: O(1) if `min_x <= x < max_x` and O(func(x)) otherwise.
     pub fn get(&self, x: f64) -> f64 {
-        if x < self.min_x || x >= self.max_x {
-            (self.func)(x)
-        } else {
-            let i = self.index(x);
-            // interpolate
-            let fraction = (x * self.shift - i as f64) / self.shift;
-            interpolate(self.inner[i], self.inner[i + 1], fraction)
+        if !(self.min_x..self.max_x).contains(&x) {
+            return (self.func)(x);
+        }
+        let lower = (x * self.shift).floor();
+        let i = (lower as isize - self.offset) as usize;
+        match self.inner.get(i + 1) {
+            Some(&supremum) => interpolate(self.inner[i], supremum, x * self.shift - lower),
+            // no sample between x and max_x
+            None => (self.func)(x),
         }
     }
 }
@@ -105,6 +101,31 @@ impl<F: Fn(f64) -> f64> InterpolationTable<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_range_not_starting_at_zero() {
+        for (min_x, max_x) in [(5.0, 10.0), (-5.0, 5.0), (-2.255, -1.005), (0.005, 0.025)] {
+            let table = InterpolationTable::new(min_x, max_x, 2, |x| x.powi(2));
+            // from below min_x to above max_x
+            for i in -10..=1010 {
+                let x = min_x + (max_x - min_x) * i as f64 / 1000.0;
+                assert_relative_eq!(table.get(x), x.powi(2), epsilon = 0.0001);
+            }
+        }
+    }
+
+    #[test]
+    fn test_nan() {
+        let table = InterpolationTable::new(0.01, 1.0, 2, |x| x.powi(2));
+        assert!(table.get(f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn test_interpolates_between_samples() {
+        let table = InterpolationTable::new(0.0, 1.0, 1, |x| x.powi(2));
+        // halfway between 0.5^2 and 0.6^2
+        assert_relative_eq!(table.get(0.55), 0.305, epsilon = 1e-12);
+    }
 
     #[test]
     fn test_interpolation_table() {
