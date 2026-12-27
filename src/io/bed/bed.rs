@@ -339,6 +339,28 @@ mod tests {
     }
 
     #[test]
+    fn test_double_quotes_are_kept() {
+        let bed: &[u8] = b"chr1\t10\t20\t\"ENSG1\";\t0\t+\tgene_id \"ENSG1\";
+chr1\t30\t40\t\"unpaired\t0\t+\t.
+chr1\t50\t60\t5\"-UTR\t0\t+\t.
+";
+        let mut reader = Reader::new(bed);
+        let records: Vec<Record> = reader.records().map(|r| r.unwrap()).collect();
+        let names: Vec<_> = records.iter().map(|r| r.name().unwrap()).collect();
+        assert_eq!(names, ["\"ENSG1\";", "\"unpaired", "5\"-UTR"]);
+        assert_eq!(records[0].aux(6), Some("gene_id \"ENSG1\";"));
+
+        let mut output: Vec<u8> = vec![];
+        {
+            let mut writer = Writer::new(&mut output);
+            for record in &records {
+                writer.write(record).expect("Error writing record");
+            }
+        }
+        assert_eq!(output, bed);
+    }
+
+    #[test]
     fn spliced_to_bed() {
         //chrV    166236  166885  YER007C-A       0       -       166236  166885  0       2       535,11, 0,638,
         let tma20 = Spliced::with_lengths_starts(

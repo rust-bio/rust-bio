@@ -319,6 +319,28 @@ mod tests {
     }
 
     #[test]
+    fn test_double_quotes_are_kept() {
+        let bedpe: &[u8] = b"\
+1\t5\t5000\t1\t6000\t10000\t\"name1\";\tup
+2\t3\t5005\t2\t10\t5500\t\"unpaired\tup
+3\t7\t5007\t3\t20\t5520\t5\"-UTR\tup
+";
+        let mut reader = Reader::new(bedpe);
+        let records: Vec<Record> = reader.records().map(|r| r.unwrap()).collect();
+        let names: Vec<_> = records.iter().map(|r| r.name().unwrap()).collect();
+        assert_eq!(names, ["\"name1\";", "\"unpaired", "5\"-UTR"]);
+
+        let mut output: Vec<u8> = vec![];
+        {
+            let mut writer = Writer::new(&mut output);
+            for record in &records {
+                writer.write(record).expect("Error writing record");
+            }
+        }
+        assert_eq!(output, bedpe);
+    }
+
+    #[test]
     fn test_bed_from_pos() {
         let pos1 = Pos::new("chrXI".to_owned(), 334412, ReqStrand::Forward);
         let pos2 = Pos::new("chrXI".to_owned(), 300000, ReqStrand::Reverse);
