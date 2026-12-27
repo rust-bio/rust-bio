@@ -236,7 +236,6 @@ impl Iterator for StateTransitionIter {
 ///
 /// Consequently, this allows for the implementation of HMMs with both discrete and continuous
 /// emission distributions.
-#[allow(unconditional_recursion)]
 pub trait Model<Observation> {
     /// The number of states in the model.
     fn num_states(&self) -> usize;
@@ -270,8 +269,11 @@ pub trait Model<Observation> {
     fn observation_prob(&self, state: State, observation: &Observation) -> LogProb;
 
     /// End probability given the HMM `state`.
+    ///
+    /// The default implementation returns a probability of one for each state, i.e., the model
+    /// does not have an explicit end state.
     fn end_prob(&self, _state: State) -> LogProb {
-        self.end_prob(_state)
+        LogProb::ln_one()
     }
 
     fn has_end_state(&self) -> bool {
@@ -330,7 +332,11 @@ fn viterbi_matrices<O, M: Model<O>>(
     (vals, from)
 }
 
-fn viterbi_traceback(vals: Array2<LogProb>, from: Array2<usize>) -> (Vec<State>, LogProb) {
+fn viterbi_traceback<O, M: Model<O>>(
+    hmm: &M,
+    vals: Array2<LogProb>,
+    from: Array2<usize>,
+) -> (Vec<State>, LogProb) {
     // Traceback through matrix.
     let n = vals.len_of(Axis(0));
     let mut result: Vec<State> = Vec::new();
@@ -338,13 +344,15 @@ fn viterbi_traceback(vals: Array2<LogProb>, from: Array2<usize>) -> (Vec<State>,
     let mut res_prob = LogProb::ln_zero();
     for (i, col) in vals.axis_iter(Axis(0)).rev().enumerate() {
         if i == 0 {
+            // The path ends here, hence include the end probability of the last state.
             let tmp = col
                 .iter()
                 .enumerate()
-                .max_by_key(|&(_, item)| OrderedFloat(**item))
+                .map(|(s, &p)| (s, p + hmm.end_prob(State(s))))
+                .max_by_key(|&(_, item)| OrderedFloat(*item))
                 .unwrap();
             curr = tmp.0;
-            res_prob = *tmp.1;
+            res_prob = tmp.1;
         } else {
             curr = from[[n - i, curr]];
         }
@@ -366,7 +374,8 @@ fn viterbi_traceback(vals: Array2<LogProb>, from: Array2<usize>) -> (Vec<State>,
 /// ## Result
 ///
 /// The resulting pair *(s, p)* is the `Vec<State>` of most probable states given `hmm`
-/// and `observations` as well as the probability (as `LogProb`) of path `s`.
+/// and `observations` as well as the probability (as `LogProb`) of path `s`. If the model has
+/// end probabilities, the one of the last state in `s` is included, as in `forward()`.
 ///
 /// ## Type Parameters
 ///
@@ -374,7 +383,7 @@ fn viterbi_traceback(vals: Array2<LogProb>, from: Array2<usize>) -> (Vec<State>,
 /// - `M` - type `Model` type
 pub fn viterbi<O, M: Model<O>>(hmm: &M, observations: &[O]) -> (Vec<State>, LogProb) {
     let (vals, from) = viterbi_matrices(hmm, observations);
-    viterbi_traceback(vals, from)
+    viterbi_traceback(hmm, vals, from)
 }
 
 /// Execute the forward algorithm and return the forward probabilites as `LogProb` values
@@ -1441,6 +1450,74 @@ mod tests {
         let prob = Prob::from(log_backward_probok);
 
         assert_relative_eq!(0.912e-18_f64, *prob, epsilon = 0.1e-20_f64);
+    }
+
+    #[test]
+    fn test_discrete_with_end_viterbi() {
+        let transition = array![[0.8, 0.1], [0.1, 0.4]];
+        let observation = array![[0.6, 0.4], [0.4, 0.6]];
+        let initial = array![0.5, 0.5];
+        let end = array![0.1, 0.5];
+
+        let hmm =
+            DiscreteEmissionHMMoptEND::with_float(&transition, &observation, &initial, Some(&end))
+                .expect("Dimensions should be consistent");
+
+        // Probabilities of all paths for the observations [0, 0]:
+        //
+        // 0 -> 0 -> end: 0.5 * 0.6 * 0.8 * 0.6 * 0.1 = 0.0144
+        // 0 -> 1 -> end: 0.5 * 0.6 * 0.1 * 0.4 * 0.5 = 0.0060
+        // 1 -> 0 -> end: 0.5 * 0.4 * 0.1 * 0.6 * 0.1 = 0.0012
+        // 1 -> 1 -> end: 0.5 * 0.4 * 0.4 * 0.4 * 0.5 = 0.0160
+        let (path, log_prob) = viterbi(&hmm, &[0, 0]);
+        assert_eq!(path, vec![State(1), State(1)]);
+        assert_relative_eq!(0.016_f64, log_prob.exp(), epsilon = 1e-9_f64);
+
+        // The most probable path cannot be more probable than all paths together.
+        let prob_all = forward(&hmm, &[0, 0]).1;
+        assert_relative_eq!(0.0376_f64, prob_all.exp(), epsilon = 1e-4_f64);
+        assert!(log_prob <= prob_all);
+    }
+
+    #[test]
+    fn test_default_end_prob() {
+        // A model that does not implement `end_prob()`.
+        struct NoEndHMM;
+
+        impl Model<usize> for NoEndHMM {
+            fn num_states(&self) -> usize {
+                2
+            }
+
+            fn states(&self) -> StateIter {
+                StateIter::new(2)
+            }
+
+            fn transitions(&self) -> StateTransitionIter {
+                StateTransitionIter::new(2)
+            }
+
+            fn transition_prob(&self, from: State, to: State) -> LogProb {
+                LogProb::from(Prob(if from == to { 0.8 } else { 0.2 }))
+            }
+
+            fn initial_prob(&self, _state: State) -> LogProb {
+                LogProb::from(Prob(0.5))
+            }
+
+            fn observation_prob(&self, state: State, observation: &usize) -> LogProb {
+                LogProb::from(Prob(if *state == *observation { 0.9 } else { 0.1 }))
+            }
+        }
+
+        let (path, log_prob) = viterbi(&NoEndHMM, &[0, 0]);
+        assert_eq!(path, vec![State(0), State(0)]);
+        // 0.5 * 0.9 * 0.8 * 0.9
+        assert_relative_eq!(0.324_f64, log_prob.exp(), epsilon = 1e-9_f64);
+
+        // 0.324 + 2 * (0.5 * 0.9 * 0.2 * 0.1) + 0.5 * 0.1 * 0.8 * 0.1
+        let prob_all = forward(&NoEndHMM, &[0, 0]).1;
+        assert_relative_eq!(0.346_f64, prob_all.exp(), epsilon = 1e-3_f64);
     }
 
     #[test]
