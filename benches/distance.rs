@@ -351,3 +351,16 @@ fn bench_simd_bounded_levenshtein_dist_diverse_str(b: &mut Bencher) {
 fn bench_simd_bounded_levenshtein_dist_worst_str(b: &mut Bencher) {
     b.iter(|| simd::bounded_levenshtein(STR_3, STR_4, u32::MAX));
 }
+
+// Short-read length, where any per-call overhead in simd::hamming would show most.
+#[bench]
+fn bench_simd_hamming_dist_diverse_150bp_1000iter(b: &mut Bencher) {
+    b.iter(|| {
+        for _ in 0..1000 {
+            black_box(simd::hamming(
+                black_box(&STR_1[..150]),
+                black_box(&STR_2[..150]),
+            ));
+        }
+    });
+}

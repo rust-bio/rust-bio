@@ -106,7 +106,18 @@ pub mod simd {
             alpha.len(),
             beta.len()
         );
-        // triple_accel Hamming routine returns an u32, so count in chunks that cannot overflow it
+        // triple_accel Hamming routine returns an u32
+        if alpha.len() <= u32::MAX as usize {
+            triple_accel::hamming(alpha, beta) as u64
+        } else {
+            hamming_chunked(alpha, beta)
+        }
+    }
+
+    /// Longer inputs could overflow triple_accel's u32 count, so sum it over chunks.
+    #[cold]
+    #[inline(never)]
+    fn hamming_chunked(alpha: TextSlice<'_>, beta: TextSlice<'_>) -> u64 {
         let chunk = u32::MAX as usize;
         alpha
             .chunks(chunk)
