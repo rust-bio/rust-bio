@@ -589,6 +589,7 @@ impl<W: io::Write> Writer<W> {
         let encode_attr = self.encode_attr;
         let encode_seqid = self.encode_seqid;
         let encode_column = self.encode_column;
+        let value_delim = self.value_delim.to_string();
         let attributes = if !record.attributes.is_empty() {
             record
                 .attributes
@@ -602,12 +603,7 @@ impl<W: io::Write> Writer<W> {
                             .map(|value| format!("{}{}{}", key, self.delimiter, value))
                             .join(&self.terminator)
                     } else {
-                        format!(
-                            "{}{}{}",
-                            key,
-                            self.delimiter,
-                            values.join(&self.value_delim.to_string())
-                        )
+                        format!("{}{}{}", key, self.delimiter, values.join(&value_delim))
                     }
                 })
                 .join(&self.terminator)
