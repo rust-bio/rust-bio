@@ -104,6 +104,8 @@ impl<R: io::Read, T: DeserializeOwned> Reader<R, T> {
                 .delimiter(b'\t')
                 .has_headers(false)
                 .comment(Some(b'#'))
+                // BED has no quoting, a double quote is an ordinary character
+                .quoting(false)
                 .from_reader(reader),
             phantom: PhantomData,
         }
@@ -152,6 +154,7 @@ impl<W: io::Write> Writer<W> {
                 .delimiter(b'\t')
                 .flexible(true)
                 .has_headers(false)
+                .quote_style(csv::QuoteStyle::Never)
                 .from_writer(writer),
         }
     }
