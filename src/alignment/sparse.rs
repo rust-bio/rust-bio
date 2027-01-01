@@ -231,7 +231,7 @@ pub fn sdpkpp(
 
     let mut max_col_dp: MaxBitTree<PrevPtr> = MaxBitTree::new(n as usize);
     let mut dp: Vec<(u32, i32)> = Vec::with_capacity(events.len());
-    let mut best_dp = (k, 0);
+    let mut best_dp = (k * match_score, 0);
 
     dp.resize(events.len(), (0, 0));
 
@@ -687,6 +687,24 @@ CGGGAGGAGACCTGGGCAGCGGCGGACTCATTGCAGGTCGCTCTGCGGTGAGGACGCCACAGGCAC";
         let res = super::sdpkpp(&matches, 10, 1, -1, -1);
         assert_eq!(res.path, [0]);
         assert_eq!(res.score, 10);
+    }
+
+    #[test]
+    fn test_sdpkpp_match_score() {
+        // a single k-mer match
+        let res = super::sdpkpp(&[(0, 0)], 10, 2, -1, -1);
+        assert_eq!(res.path, [0]);
+        assert_eq!(res.score, 20);
+
+        // two k-mer matches that cannot be chained
+        let res = super::sdpkpp(&[(0, 0), (10, 0)], 10, 2, -1, -1);
+        assert_eq!(res.path, [0]);
+        assert_eq!(res.score, 20);
+
+        // a k-mer match continued by another one
+        let res = super::sdpkpp(&[(0, 0), (1, 1)], 10, 2, -1, -1);
+        assert_eq!(res.path, [0, 1]);
+        assert_eq!(res.score, 22);
     }
 
     #[test]
